@@ -4,15 +4,20 @@ Lives in its own module so each `tools/*.py` file can decorate handlers
 against the same ``mcp`` singleton without creating a circular import
 with the CLI entry point (``server.py``).
 """
+import hmac
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ContentBlock, TextContent, ToolAnnotations
+from pydantic import AnyHttpUrl
 
 from . import __version__
 from .http import close_client
+from .settings import MCP_AUTH_TOKEN
 
 # Every NewsData tool is read-only (no upstream mutation), idempotent
 # (same inputs yield the same answer within NewsData's time window),
@@ -134,10 +139,55 @@ class NewsDataMCP(FastMCP):
         return await super().call_tool(name, arguments)
 
 
+class StaticTokenVerifier:
+    """Accepts exactly one shared bearer token (``NEWSDATA_MCP_AUTH_TOKEN``).
+
+    Implements the MCP SDK's ``TokenVerifier`` protocol, which the SDK's
+    bearer-auth middleware calls with the token from the
+    ``Authorization: Bearer`` header of each HTTP request.
+    """
+
+    def __init__(self, token: str) -> None:
+        if not token:
+            # An empty secret would accept an empty bearer value.
+            raise ValueError("the bearer token must not be empty")
+        self._expected = token.encode("utf-8")
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        # Compared as bytes in constant time. `hmac.compare_digest` on str
+        # raises for non-ASCII input, which would turn a malformed header into
+        # a server error instead of a 401.
+        if hmac.compare_digest(token.encode("utf-8"), self._expected):
+            return AccessToken(token=token, client_id="newsdata-mcp", scopes=[])
+        return None
+
+
+def auth_options(token: str | None) -> tuple[StaticTokenVerifier | None, AuthSettings | None]:
+    """The ``token_verifier`` and ``auth`` arguments for the server: both None
+    without a token, which leaves the HTTP endpoint without access control.
+
+    The SDK requires ``AuthSettings`` alongside a token verifier, and
+    ``AuthSettings`` requires an ``issuer_url``. Here it is a placeholder that is
+    never served: with no authorization-server provider and
+    ``resource_server_url=None`` the SDK adds no OAuth or ``/.well-known``
+    routes and puts no ``resource_metadata`` in its 401 answers.
+    """
+    if token is None:
+        return None, None
+    return StaticTokenVerifier(token), AuthSettings(
+        issuer_url=AnyHttpUrl("http://localhost/"),
+        resource_server_url=None,
+    )
+
+
+_token_verifier, _auth_settings = auth_options(MCP_AUTH_TOKEN)
+
 mcp = NewsDataMCP(
     name="newsdata",
     lifespan=_lifespan,
     instructions=_INSTRUCTIONS,
+    token_verifier=_token_verifier,
+    auth=_auth_settings,
 )
 # FastMCP has no `version` argument; left unset, clients are told the MCP
 # SDK's version as if it were this server's.
