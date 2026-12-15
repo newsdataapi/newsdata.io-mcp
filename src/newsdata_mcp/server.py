@@ -14,6 +14,7 @@ from . import (
     tools,  # noqa: F401 — side-effect: registers @mcp.tool() handlers
 )
 from ._mcp import mcp
+from .settings import MCP_AUTH_TOKEN_RAW, auth_token_problem
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
 
@@ -31,6 +32,12 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.transport == "streamable-http":
+        problem = auth_token_problem(MCP_AUTH_TOKEN_RAW)
+        if problem is not None:
+            # The variable is set, so access control was wanted. Starting
+            # without it would serve every tool, and the API key behind them,
+            # to anyone who can reach the port.
+            sys.exit(f"newsdata-mcp: {problem}; refusing to start the HTTP server without it.")
         mcp.settings.host = args.host
         mcp.settings.port = args.port
 

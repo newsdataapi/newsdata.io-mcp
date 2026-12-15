@@ -96,5 +96,38 @@ except (ValueError, TypeError):
 
 WS_MAX_ARTICLES = 50
 
+
+def auth_token_problem(raw: str | None) -> str | None:
+    """Why ``raw`` cannot serve as the HTTP bearer token, or None when it can
+    (or is unset). Surrounding whitespace is ignored. The token is limited to
+    printable ASCII without spaces, which every client sends unchanged in a
+    header: clients encode non-ASCII characters in different ways (the server
+    decodes header bytes as latin-1), and spaces are easily trimmed or mangled
+    in client configs."""
+    if raw is None:
+        return None
+    token = raw.strip()
+    if not token:
+        return "NEWSDATA_MCP_AUTH_TOKEN is set but empty"
+    if not all(" " < char <= "~" for char in token):
+        return "NEWSDATA_MCP_AUTH_TOKEN must be printable ASCII without spaces (for example: openssl rand -hex 32)"
+    return None
+
+
+def usable_auth_token(raw: str | None) -> str | None:
+    """The bearer token to require, or None when ``raw`` is unset or unusable."""
+    if raw is None or auth_token_problem(raw) is not None:
+        return None
+    return raw.strip()
+
+
+# Optional shared secret for the streamable-http transport. When set, every
+# request to the endpoint must carry `Authorization: Bearer <token>`; when
+# unset, the endpoint has no access control. The raw value is kept so the CLI
+# can tell "unset" (None) from "set but unusable" and refuse to start an HTTP
+# server without the access control the operator asked for.
+MCP_AUTH_TOKEN_RAW = os.getenv("NEWSDATA_MCP_AUTH_TOKEN")
+MCP_AUTH_TOKEN = usable_auth_token(MCP_AUTH_TOKEN_RAW)
+
 if not NEWSDATA_API_KEY:
     warnings.warn("NEWSDATA_API_KEY is not set", stacklevel=2)

@@ -54,4 +54,7 @@ LABEL org.opencontainers.image.title="newsdata-mcp" \
       org.opencontainers.image.source="https://github.com/newsdataapi/newsdata.io-mcp"
 
 ENTRYPOINT ["newsdata-mcp"]
+# Listens on every interface inside the container, which port publishing needs.
+# The endpoint has no access control unless NEWSDATA_MCP_AUTH_TOKEN is set, so
+# publish it on loopback only: docker run -p 127.0.0.1:8000:8000 ...
 CMD ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8000"]

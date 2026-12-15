@@ -78,6 +78,7 @@ cp .env.example .env
 | `NEWSDATA_WS_API_URL` | `https://newsdata.io/api/2` | API root of the real-time registration endpoints (`register_realtime_query`, `list_realtime_queries`, `delete_realtime_query`). Set it on its own to send them somewhere other than `NEWSDATA_BASE_URL`. |
 | `NEWSDATA_WS_URL` | `wss://ws.newsdata.io/ws/event` | Real-time endpoint used by `stream_news`. |
 | `NEWSDATA_WS_MAX_WAIT` | `120` | Ceiling on `stream_news`'s `wait_seconds`, in seconds. |
+| `NEWSDATA_MCP_AUTH_TOKEN` | _(unset)_ | `streamable-http` only. When set, every request must send `Authorization: Bearer <token>`. Printable ASCII without spaces; if set but empty or malformed, the HTTP server refuses to start. See [Docker](#docker). |
 | `NEWSDATA_INTEGRATION_KEY` | _(unset)_ | Used only by `pytest -m integration`. Without it, live-API tests skip. |
 
 All values are read at module import time; restart the server after changing them.
@@ -347,10 +348,24 @@ For HTTP-mode deployments:
 
 ```bash
 docker build -t newsdata-mcp .
-docker run --rm -p 8000:8000 -e NEWSDATA_API_KEY=your_newsdata_api_key newsdata-mcp
+docker run --rm -p 127.0.0.1:8000:8000 -e NEWSDATA_API_KEY=your_newsdata_api_key newsdata-mcp
 ```
 
-Clients must address the server as `localhost` or `127.0.0.1`, for example `http://localhost:8000/mcp` through the port mapping above, or through a proxy that sends that host name. Requests for any other host name are refused with HTTP 421.
+Connect clients to `http://127.0.0.1:8000/mcp`.
+
+> **Warning:** the HTTP endpoint has no access control unless `NEWSDATA_MCP_AUTH_TOKEN` is set. Anyone who can reach the port can call every tool with your API key and spend its credits, `delete_realtime_query` included. Publishing on `127.0.0.1` as above keeps the port off other machines on Docker Engine 28.0 and later (on older engines, hosts on the same local network can still reach it, so set a token there); `-p 8000:8000` publishes it on every interface, and Docker-published ports bypass host firewalls such as ufw. Other containers on the same Docker network can still reach the server directly: set a token if you share that network.
+
+To require a token, set `NEWSDATA_MCP_AUTH_TOKEN` to printable ASCII without spaces, for example from `openssl rand -hex 32`:
+
+```bash
+NEWSDATA_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+docker run --rm -p 127.0.0.1:8000:8000 -e NEWSDATA_API_KEY=your_newsdata_api_key \
+  -e NEWSDATA_MCP_AUTH_TOKEN="$NEWSDATA_MCP_AUTH_TOKEN" newsdata-mcp
+```
+
+Every request must then carry `Authorization: Bearer <token>`, and requests without it get HTTP 401. If your MCP client lets you set HTTP headers for a server, add it there. If the variable is set but empty or malformed, the server refuses to start in HTTP mode. Before exposing the port beyond this machine, put a TLS-terminating proxy in front, because over plain HTTP the token can be read on the network.
+
+Clients must address the server as `localhost` or `127.0.0.1` with the port (for example `127.0.0.1:8000`), directly or through a proxy that sends that `Host` header; other host names get HTTP 421. That check protects browsers against DNS rebinding. It is not access control.
 
 The image is a multistage build on `python:3.12-slim` and runs as a non-root user — see the [Dockerfile](Dockerfile) for details.
 
