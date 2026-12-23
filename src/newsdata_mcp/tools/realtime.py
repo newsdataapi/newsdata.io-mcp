@@ -1,7 +1,8 @@
 """Real-time WebSocket tools.
 
 The NewsData real-time service is a two-step flow: register a query
-once (`register_realtime_query`), then stream the news it matches
+once (`register_realtime_query` for news, `register_realtime_market_query`
+for stock-market news), then stream the articles it matches
 (`stream_news`). MCP tools are request/response, so `stream_news` is
 deliberately *bounded* — it listens until it has collected
 ``max_articles`` or ``wait_seconds`` elapses, then returns what it saw.
@@ -34,6 +35,7 @@ from ..params import (
     DATATYPE_FILTER,
     EXCLUDE_FIELD_FILTER,
     LANGUAGE_FILTER,
+    MARKET_ID_FILTER,
     ORGANIZATION_FILTER,
     QUERY,
     QUERY_IN_META,
@@ -59,7 +61,6 @@ from ..settings import (
     WS_INTERNAL_ERROR,
     WS_MAX_ARTICLES,
     WS_MAX_WAIT_SECONDS,
-    WS_NEWS_TYPE,
     WS_POLICY_VIOLATION,
 )
 from ..validators import check_mutex_groups, check_sentiment_score_requires_sentiment
@@ -98,7 +99,9 @@ async def register_realtime_query(
     """
     Use this tool to SET UP a real-time news feed. It registers a standing
     query on the account and returns a `registration_id`. It does NOT return
-    articles — pass the id to `stream_news` for those.
+    articles — pass the id to `stream_news` for those. For stock-market or
+    financial news on listed companies (`market_id`, `ticker`) use
+    `register_realtime_market_query`.
 
     Register once, then stream many times. Registrations persist across
     sessions; use `list_realtime_queries` to see what already exists before
@@ -136,7 +139,92 @@ async def register_realtime_query(
     # parameters. Keep this the first statement: `locals()` must hold only the
     # arguments.
     params = dict(locals())
+    return await _register("websocket/register/news", params)
 
+
+@mcp.tool(annotations=CREATE_TOOL, structured_output=False)
+async def register_realtime_market_query(
+    q: QUERY = None,
+    q_in_title: QUERY_IN_TITLE = None,
+    q_in_meta: QUERY_IN_META = None,
+    market_id: MARKET_ID_FILTER = None,
+    country: COUNTRY_FILTER = None,
+    exclude_country: COUNTRY_FILTER = None,
+    language: LANGUAGE_FILTER = None,
+    exclude_language: LANGUAGE_FILTER = None,
+    source_url: SOURCE_URL_FILTER = None,
+    exclude_source_url: SOURCE_URL_FILTER = None,
+    source_priority: SOURCE_PRIORITY = None,
+    timezone: TIMEZONE = None,
+    content: REALTIME_FLAG = None,
+    image: REALTIME_FLAG = None,
+    video: REALTIME_FLAG = None,
+    remove_duplicate: REMOVE_DUPLICATE = None,
+    sentiment: SENTIMENT = None,
+    sentiment_score: SENTIMENT_SCORE = None,
+    tag: TAG_FILTER = None,
+    organization: ORGANIZATION_FILTER = None,
+    creator: CREATOR_FILTER = None,
+    datatype: DATATYPE_FILTER = None,
+    exclude_field: EXCLUDE_FIELD_FILTER = None,
+) -> str:
+    """
+    Use this tool to SET UP a real-time STOCK-MARKET and FINANCIAL news feed.
+    It registers a standing query on the account and returns a
+    `registration_id`. It does NOT return articles — pass the id to
+    `stream_news` for those. For general news use `register_realtime_query`.
+
+    Needs market access on the plan; without it the API answers Error
+    (HTTP 403).
+
+    Register once, then stream many times. Registrations persist across
+    sessions; use `list_realtime_queries` to see what already exists before
+    creating another.
+
+    Strict rules (this tool returns Error before any API call if violated):
+    - Use only ONE of `q`, `q_in_title`, or `q_in_meta`.
+    - Do NOT combine `country` with `exclude_country`.
+    - Do NOT combine `language` with `exclude_language`.
+    - Do NOT combine `source_url` with `exclude_source_url`.
+    - `sentiment_score` requires `sentiment` to also be set.
+
+    Other guidance:
+    - `market_id` filters by stock listing id such as `aapl-us-vy`, not by
+      bare ticker. To find an id, search with `get_market_news` and read
+      `market_id` from the results.
+    - This tool has no `category`, no `exclude_category` and no `region`.
+    - There are NO date or paging filters here: a registered query matches
+      news as it is published, not historical news. For historical market
+      news use `get_market_news`.
+    - At least ONE of these is required, or the API answers Error (HTTP 400):
+      `q`, `q_in_title`, `q_in_meta`, `country`, `language`, `source_url`,
+      `source_priority`, `image`, `video`, `content`, `market_id`.
+    - Streamed articles carry `ticker` and `market_id`, and no `category` or
+      `ai.region`.
+    - Keep the query narrow: every article it matches costs 1 credit when it
+      is streamed.
+    - Registering the SAME filters twice answers Error (HTTP 409); the
+      existing id is in the message. Call `list_realtime_queries` first.
+    - A plan allows a fixed number of registrations, news and market queries
+      together. When they are used up the answer is Error (HTTP 429,
+      RegistrationLimitExceeded): reuse an id from `list_realtime_queries`,
+      or free one with `delete_realtime_query`.
+
+    Examples:
+    - `market_id="aapl-us-vy,msft-us-vy"` → market news on Apple and Microsoft as it breaks
+    - `q="earnings", country="us", source_priority="top"`
+    - `market_id="nvda-us-vy", sentiment="negative", sentiment_score=80`
+    """
+    # Parameter names are the API's own names, so the arguments are the query
+    # parameters. Keep this the first statement: `locals()` must hold only the
+    # arguments.
+    params = dict(locals())
+    return await _register("websocket/register/market", params)
+
+
+async def _register(endpoint: str, params: dict[str, Any]) -> str:
+    """Check ``params`` and register them as a standing query through
+    ``endpoint``, the register endpoint of the feed (news or market)."""
     error = (
         check_mutex_groups(params)
         or check_sentiment_score_requires_sentiment(params)
@@ -145,8 +233,8 @@ async def register_realtime_query(
         return f"Error: {error}"
 
     data = await fetch(
-        "websocket/register",
-        {**params, "news_type": WS_NEWS_TYPE},
+        endpoint,
+        params,
         method="POST",
         base_url=NEWSDATA_WS_API_URL,
     )
@@ -157,9 +245,11 @@ async def register_realtime_query(
 async def list_realtime_queries() -> str:
     """
     Use this tool to SEE which real-time queries are already registered on
-    the account, with their `registration_id` values and filters.
+    the account, with their `registration_id` values, filters and
+    `stream_type` (`news` or `market`).
 
-    Call this before `register_realtime_query` to avoid creating a duplicate
+    Call this before `register_realtime_query` or
+    `register_realtime_market_query` to avoid creating a duplicate
     (which the API rejects with 409), and to recover an id you want to pass
     to `stream_news` or `delete_realtime_query`.
 
@@ -203,7 +293,9 @@ async def stream_news(
 ) -> str:
     """
     Use this tool to COLLECT real-time articles for an already-registered
-    query. Register it first with `register_realtime_query`.
+    query. Register it first with `register_realtime_query` (news) or
+    `register_realtime_market_query` (stock-market news, whose articles also
+    carry `ticker` and `market_id`).
 
     This listens on a live connection and returns as soon as EITHER
     `max_articles` have arrived OR `wait_seconds` elapses — whichever comes
@@ -215,7 +307,7 @@ async def stream_news(
     Call it again to keep listening — the registration stays alive. Only
     articles published WHILE a call is listening are delivered: what is
     published between two calls is not sent later. For past news use
-    `get_news`.
+    `get_news`, or `get_market_news` for market news.
 
     Strict rules:
     - `registration_id` is required and must already be registered.
@@ -227,7 +319,8 @@ async def stream_news(
       loop; either widen the query or wait longer.
     - Full text: left out by default, because it is long. Pass `content=true`
       to include it in a call. An article is delivered only once, so to read
-      one that already arrived in full, call `get_news` with `id=<its id>`.
+      one that already arrived in full, call `get_news` with `id=<its id>`
+      (`get_market_news` for an article of a market query).
     - COST: every article the service delivers while this tool listens
       consumes 1 API credit per connected device. Articles arrive in batches:
       a batch that goes past `max_articles` is charged in full, and the extra
@@ -236,8 +329,9 @@ async def stream_news(
     - At most 5 devices may stream one `registration_id` at a time; one more
       is refused with an Error (DeviceLimitExceeded).
     - Prefer a longer `wait_seconds` over repeated short calls.
-    - A refused connection (bad key, unknown registration_id, used-up
-      credits, device limit) returns an Error and is not retried. If the
+    - A refused connection (bad key, unknown registration_id, no market
+      access on the plan for a market query, used-up credits, device limit)
+      returns an Error and is not retried. If the
       service ends the stream after articles have arrived, they are returned
       with `stopped_because: error` and the reason on a `stream_ended_with:`
       line.
@@ -302,8 +396,9 @@ async def stream_news(
         if status in (401, 403):
             return (
                 f"Error (HTTP {status}): the real-time connection was rejected. "
-                "Check the API key, the WebSocket entitlement on the plan, and "
-                "that the registration_id exists (list_realtime_queries)."
+                "Check the API key, the WebSocket entitlement on the plan (and "
+                "market access, for a market query), and that the registration_id "
+                "exists (list_realtime_queries)."
             )
         return f"Error (HTTP {status}): could not open the real-time connection."
     except ConnectionClosed as exc:

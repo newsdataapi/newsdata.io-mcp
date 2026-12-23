@@ -73,10 +73,6 @@ NEWSDATA_WS_API_URL = os.getenv("NEWSDATA_WS_API_URL", "https://newsdata.io/api/
 # Real-time WebSocket endpoint used by the `stream_news` tool.
 NEWSDATA_WS_URL = os.getenv("NEWSDATA_WS_URL", "wss://ws.newsdata.io/ws/event")
 
-# The feed a registered query matches against. `news` is the only feed the
-# registration endpoint accepts for now (market and crypto will follow).
-WS_NEWS_TYPE = "news"
-
 # Close code the server uses for a permanent connection rejection.
 WS_POLICY_VIOLATION = 1008
 

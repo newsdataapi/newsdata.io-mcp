@@ -19,6 +19,7 @@ from newsdata_mcp.tools import realtime
 from newsdata_mcp.tools.realtime import (
     delete_realtime_query,
     list_realtime_queries,
+    register_realtime_market_query,
     register_realtime_query,
     stream_news,
 )
@@ -108,8 +109,8 @@ def api_key(monkeypatch):
 
 
 @respx.mock
-async def test_register_posts_with_news_type():
-    route = respx.post("https://newsdata.io/api/2/websocket/register").mock(
+async def test_register_posts_to_the_news_endpoint_without_news_type():
+    route = respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(
             200,
             json={"status": "success", "results": {"registration_id": "9b2d1e8a7c4f4b6e9d3a5c7e1f2a4b6c"}},
@@ -119,7 +120,7 @@ async def test_register_posts_with_news_type():
 
     assert route.called
     qs = dict(route.calls[0].request.url.params)
-    assert qs["news_type"] == "news"
+    assert "news_type" not in qs
     assert qs["q"] == "bitcoin"
     assert qs["language"] == "en"
     assert route.calls[0].request.method == "POST"
@@ -142,7 +143,7 @@ async def test_register_requires_sentiment_for_sentiment_score():
 
 @respx.mock
 async def test_register_surfaces_409_conflict():
-    respx.post("https://newsdata.io/api/2/websocket/register").mock(
+    respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(
             409,
             json={"status": "error", "results": {"message": "already registered"}},
@@ -151,6 +152,121 @@ async def test_register_surfaces_409_conflict():
     out = await register_realtime_query(q="bitcoin")
     assert "Error (HTTP 409)" in out
     assert "already registered" in out
+
+
+# ---- register (market) --------------------------------------------------
+
+
+@respx.mock
+async def test_register_market_posts_to_the_market_endpoint_without_news_type():
+    route = respx.post("https://newsdata.io/api/2/websocket/register/market").mock(
+        return_value=httpx.Response(
+            200,
+            json={"status": "success", "results": {"registration_id": "4c6e8a0b2d4f6a8c0e2b4d6f8a0c2e4b"}},
+        )
+    )
+    out = await register_realtime_market_query(market_id="aapl-us-vy,msft-us-vy")
+
+    assert route.called
+    assert route.calls[0].request.method == "POST"
+    assert dict(route.calls[0].request.url.params) == {"market_id": "aapl-us-vy,msft-us-vy"}
+    assert "registration_id: 4c6e8a0b2d4f6a8c0e2b4d6f8a0c2e4b" in out
+
+
+@respx.mock
+async def test_register_market_sends_the_api_parameter_names():
+    route = respx.post("https://newsdata.io/api/2/websocket/register/market").mock(
+        return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "a" * 32}})
+    )
+    await register_realtime_market_query(
+        q_in_title="earnings",
+        market_id=["aapl-us-vy", "msft-us-vy"],
+        exclude_country="cn",
+        source_url="bbc.com",
+        source_priority="top",
+        content=True,
+        image=False,
+        remove_duplicate=True,
+        sentiment="positive",
+        sentiment_score=80,
+        exclude_field=["content", "ai.summary"],
+    )
+    assert dict(route.calls[0].request.url.params) == {
+        "q_in_title": "earnings",
+        "market_id": "aapl-us-vy,msft-us-vy",
+        "exclude_country": "cn",
+        "source_url": "bbc.com",
+        "source_priority": "top",
+        "content": "1",
+        "image": "0",
+        "remove_duplicate": "1",
+        "sentiment": "positive",
+        "sentiment_score": "80",
+        "exclude_field": "content,ai.summary",
+    }
+
+
+def test_register_market_has_no_news_only_parameters():
+    """A direct call cannot pass `category`, `exclude_category`, `region` or
+    `news_type`: they are not parameters of the market tool."""
+    for name in ("category", "exclude_category", "region", "news_type"):
+        with pytest.raises(TypeError):
+            register_realtime_market_query(market_id="aapl-us-vy", **{name: "x"})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"q": "a", "q_in_title": "b"},
+        {"country": "us", "exclude_country": "cn"},
+        {"language": "en", "exclude_language": "fr"},
+        {"source_url": "bbc.com", "exclude_source_url": "cnn.com"},
+        {"sentiment_score": 80},
+    ],
+)
+@respx.mock
+async def test_register_market_rejects_invalid_combinations_before_any_request(kwargs):
+    out = await register_realtime_market_query(**kwargs)
+    assert out.startswith("Error:")
+    assert not respx.calls
+
+
+@respx.mock
+async def test_register_market_without_market_access_shows_the_api_error():
+    respx.post("https://newsdata.io/api/2/websocket/register/market").mock(
+        return_value=httpx.Response(
+            403,
+            json={
+                "status": "error",
+                "results": {"message": "Your plan does not include market news.", "code": "AccessDenied"},
+            },
+        )
+    )
+    out = await register_realtime_market_query(market_id="aapl-us-vy")
+    assert out.startswith("Error (HTTP 403")
+    assert "Your plan does not include market news." in out
+
+
+@respx.mock
+async def test_register_market_conflict_shows_the_existing_registration_id():
+    respx.post("https://newsdata.io/api/2/websocket/register/market").mock(
+        return_value=httpx.Response(
+            409,
+            json={
+                "status": "error",
+                "results": {
+                    "message": "This query is already registered.",
+                    "code": "Conflict",
+                    "registration_id": "4c6e8a0b2d4f6a8c0e2b4d6f8a0c2e4b",
+                },
+            },
+        )
+    )
+    out = await register_realtime_market_query(market_id="aapl-us-vy")
+    assert out.splitlines() == [
+        "Error (HTTP 409, Conflict): This query is already registered.",
+        "registration_id: 4c6e8a0b2d4f6a8c0e2b4d6f8a0c2e4b",
+    ]
 
 
 # ---- list ---------------------------------------------------------------
@@ -175,6 +291,34 @@ async def test_list_renders_registered_queries():
     assert "registered_queries: 2" in out
     assert "registration_id: 1111111122223333444455556666aaaa" in out
     assert "registration_id: 2222222233334444555566667777bbbb" in out
+
+
+@respx.mock
+async def test_list_shows_the_stream_type_of_each_registration():
+    respx.get("https://newsdata.io/api/2/websocket/fetch").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "total_results": 2,
+                "results": [
+                    {
+                        "registration_id": "1111111122223333444455556666aaaa",
+                        "stream_type": "news",
+                        "query": {"q": "bitcoin"},
+                    },
+                    {
+                        "registration_id": "2222222233334444555566667777bbbb",
+                        "stream_type": "market",
+                        "query": {"market_id": "aapl-us-vy"},
+                    },
+                ],
+            },
+        )
+    )
+    out = await list_realtime_queries()
+    assert "stream_type: news" in out
+    assert "stream_type: market" in out
 
 
 @respx.mock
@@ -348,8 +492,11 @@ async def test_management_calls_use_the_realtime_api_root_not_the_news_one(monke
     """The real-time management calls go to `NEWSDATA_WS_API_URL`, which can
     point somewhere other than the news tools' root (`NEWSDATA_BASE_URL`)."""
     monkeypatch.setattr(realtime, "NEWSDATA_WS_API_URL", "https://rt.example.test/api/2")
-    register = respx.post("https://rt.example.test/api/2/websocket/register").mock(
+    register_news = respx.post("https://rt.example.test/api/2/websocket/register/news").mock(
         return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "a" * 32}})
+    )
+    register_market = respx.post("https://rt.example.test/api/2/websocket/register/market").mock(
+        return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "b" * 32}})
     )
     listing = respx.get("https://rt.example.test/api/2/websocket/fetch").mock(
         return_value=httpx.Response(200, json={"status": "success", "total_results": 0, "results": []})
@@ -359,17 +506,19 @@ async def test_management_calls_use_the_realtime_api_root_not_the_news_one(monke
     )
 
     await register_realtime_query(q="bitcoin")
+    await register_realtime_market_query(market_id="aapl-us-vy")
     await list_realtime_queries()
     await delete_realtime_query(registration_id="a" * 32)
 
-    assert register.called
+    assert register_news.call_count == 1
+    assert register_market.call_count == 1
     assert listing.called
     assert delete.called
 
 
 @respx.mock
 async def test_register_sends_the_api_parameter_names():
-    route = respx.post("https://newsdata.io/api/2/websocket/register").mock(
+    route = respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "a" * 32}})
     )
     await register_realtime_query(
@@ -391,17 +540,16 @@ async def test_register_sends_the_api_parameter_names():
         "image": "0",
         "remove_duplicate": "1",
         "exclude_field": "content,ai.summary",
-        "news_type": "news",
     }
 
 
 @respx.mock
 async def test_register_remove_duplicate_false_is_not_sent():
-    route = respx.post("https://newsdata.io/api/2/websocket/register").mock(
+    route = respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "a" * 32}})
     )
     await register_realtime_query(q="bitcoin", remove_duplicate=False)
-    assert dict(route.calls[0].request.url.params) == {"q": "bitcoin", "news_type": "news"}
+    assert dict(route.calls[0].request.url.params) == {"q": "bitcoin"}
 
 
 @respx.mock
@@ -417,7 +565,7 @@ async def test_register_rejects_conflicting_source_filters():
 async def test_register_conflict_shows_the_existing_registration_id():
     """The API answers a duplicate registration with 409 and the id of the
     registration that already exists; the model needs that id."""
-    respx.post("https://newsdata.io/api/2/websocket/register").mock(
+    respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(
             409,
             json={
@@ -486,11 +634,16 @@ async def test_list_and_delete_send_the_key_as_a_query_parameter():
 @respx.mock
 async def test_register_keeps_the_key_out_of_the_query_string():
     """Registration accepts the header, so the key stays out of the URL there."""
-    route = respx.post("https://newsdata.io/api/2/websocket/register").mock(
+    news = respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "a" * 32}})
     )
+    market = respx.post("https://newsdata.io/api/2/websocket/register/market").mock(
+        return_value=httpx.Response(200, json={"status": "success", "results": {"registration_id": "b" * 32}})
+    )
     await register_realtime_query(q="bitcoin")
-    assert "apikey" not in dict(route.calls[0].request.url.params)
+    await register_realtime_market_query(market_id="aapl-us-vy")
+    assert "apikey" not in dict(news.calls[0].request.url.params)
+    assert "apikey" not in dict(market.calls[0].request.url.params)
 
 
 @respx.mock
@@ -513,7 +666,7 @@ async def test_a_full_registration_list_is_reported_at_once(monkeypatch):
     """`RegistrationLimitExceeded` comes as a 429, but waiting does not free a
     registration, so it must not go through the retry loop."""
     monkeypatch.setattr("newsdata_mcp.http.RETRY_BACKOFF", 30.0)  # a retry would hang the test
-    route = respx.post("https://newsdata.io/api/2/websocket/register").mock(
+    route = respx.post("https://newsdata.io/api/2/websocket/register/news").mock(
         return_value=httpx.Response(
             429,
             json={
@@ -686,6 +839,26 @@ async def test_stream_leaves_the_full_text_out_by_default(monkeypatch):
     assert out.count("full_text: left out of this result.") == 1
     assert "content=true" in out
     assert "get_news with id=<its id>" in out
+    assert "get_market_news" in out
+
+
+async def test_stream_renders_market_articles_with_ticker_and_market_id(monkeypatch):
+    """Articles of a market query have the `get_market_news` layout: they
+    carry `ticker` and `market_id` and no `category`."""
+    frame = json.dumps(
+        {
+            "status": "success",
+            "total_results": 1,
+            "results": [{"id": "m1", "title": "Apple earnings", "ticker": ["AAPL"], "market_id": ["aapl-us-vy"]}],
+        }
+    )
+    monkeypatch.setattr(realtime.ws_client, "connect", FakeConnect(FakeWebSocket([frame])))
+
+    out = await stream_news(registration_id="1111111122223333444455556666aaaa", max_articles=1, wait_seconds=5)
+
+    assert "ticker: AAPL" in out
+    assert "market_id: aapl-us-vy" in out
+    assert "category:" not in out
 
 
 async def test_stream_includes_the_full_text_when_asked(monkeypatch):

@@ -36,7 +36,7 @@ Which English-language news sources cover both technology and business in the US
 Watch for new articles about earthquakes for the next minute and tell me what comes in.
 ```
 
-The assistant maps these requests to the appropriate tool (`get_news`, `get_crypto_news`, `get_news_counts`, `get_market_news`, `get_news_sources`, `register_realtime_query` + `stream_news`, etc.) — no manual API calls needed.
+The assistant maps these requests to the appropriate tool (`get_news`, `get_crypto_news`, `get_news_counts`, `get_market_news`, `get_news_sources`, `register_realtime_query` / `register_realtime_market_query` + `stream_news`, etc.) — no manual API calls needed.
 
 ---
 
@@ -75,7 +75,7 @@ cp .env.example .env
 | `NEWSDATA_MAX_RETRIES` | `5` | Maximum attempts for transient failures (network, 5xx, 429). |
 | `NEWSDATA_RETRY_BACKOFF` | `2.0` | Base for exponential backoff (`base * 2^(attempt-1)`). Seconds. |
 | `NEWSDATA_RETRY_BACKOFF_MAX` | `60.0` | Cap on a single retry sleep, seconds. When the API asks for a longer wait (`Retry-After`), the error is returned at once instead of waiting. |
-| `NEWSDATA_WS_API_URL` | `https://newsdata.io/api/2` | API root of the real-time registration endpoints (`register_realtime_query`, `list_realtime_queries`, `delete_realtime_query`). Set it on its own to send them somewhere other than `NEWSDATA_BASE_URL`. |
+| `NEWSDATA_WS_API_URL` | `https://newsdata.io/api/2` | API root of the real-time registration endpoints (`register_realtime_query`, `register_realtime_market_query`, `list_realtime_queries`, `delete_realtime_query`). Set it on its own to send them somewhere other than `NEWSDATA_BASE_URL`. |
 | `NEWSDATA_WS_URL` | `wss://ws.newsdata.io/ws/event` | Real-time endpoint used by `stream_news`. |
 | `NEWSDATA_WS_MAX_WAIT` | `120` | Ceiling on `stream_news`'s `wait_seconds`, in seconds. |
 | `NEWSDATA_MCP_AUTH_TOKEN` | _(unset)_ | `streamable-http` only. When set, every request must send `Authorization: Bearer <token>`. Printable ASCII without spaces; if set but empty or malformed, the HTTP server refuses to start. See [Docker](#docker). |
@@ -172,12 +172,13 @@ A server on your own machine is not public, so connect it through OpenAI's [Secu
 | `get_news_counts` | `/api/2/count/news` | How many news articles match: a total plus counts per `month` / `day` / `hour` |
 | `get_crypto_counts` | `/api/2/count/crypto` | The same for crypto news |
 | `get_market_counts` | `/api/2/count/market` | The same for market news |
-| `register_realtime_query` | `/api/2/websocket/register` | Register a standing real-time query, returns a `registration_id` |
-| `list_realtime_queries` | `/api/2/websocket/fetch` | List the account's registered real-time queries |
+| `register_realtime_query` | `/api/2/websocket/register/news` | Register a standing real-time news query, returns a `registration_id` |
+| `register_realtime_market_query` | `/api/2/websocket/register/market` | Register a standing real-time market news query (needs market access), returns a `registration_id` |
+| `list_realtime_queries` | `/api/2/websocket/fetch` | List the account's registered real-time queries, news and market |
 | `delete_realtime_query` | `/api/2/websocket/delete` | Delete a registered real-time query |
 | `stream_news` | `wss://ws.newsdata.io/ws/event` | Collect real-time articles for a registered query ([below](#real-time-news-websocket)) |
 
-The seven news, source and count tools are read-only and idempotent. `register_realtime_query` and `delete_realtime_query` are annotated as mutating (the latter destructive), since they create and remove server-side state.
+The seven news, source and count tools are read-only and idempotent. `register_realtime_query`, `register_realtime_market_query` and `delete_realtime_query` are annotated as mutating (the last destructive), since they create and remove server-side state.
 
 ---
 
@@ -203,8 +204,10 @@ stream_news(
 ```
 
 `register_realtime_query` takes the familiar filter parameters (`q`, `country`,
-`language`, `category`, …) and needs at least one of them. There are **no date
-or paging filters** — a registered query matches news as it is published.
+`language`, `category`, …) and needs at least one of `q`, `q_in_title`,
+`q_in_meta`, `country`, `category`, `language`, `source_url`,
+`source_priority`, `image`, `video` or `content`. There are **no date or paging
+filters** — a registered query matches news as it is published.
 Registering identical filters twice answers `Error (HTTP 409, Conflict)` with
 the existing `registration_id`; `list_realtime_queries` shows every registration.
 
@@ -212,6 +215,26 @@ Its parameters have the same names as on the news tools (`source_url`,
 `exclude_source_url`, `source_priority`, `content`, `remove_duplicate`,
 `exclude_field`, …), and a streamed article has the same fields as a
 `get_news` result.
+
+For stock-market and financial news, `register_realtime_market_query` takes the
+filters of `get_market_news` the same way, `market_id` included (listing ids
+such as `aapl-us-vy`); it has no `category`, `exclude_category` or `region`, and
+passing one is refused before any request. It needs at least one of `q`,
+`q_in_title`, `q_in_meta`, `country`, `language`, `source_url`,
+`source_priority`, `image`, `video`, `content` or `market_id`, and market access
+on the plan (without it the API answers `Error (HTTP 403)`):
+
+```text
+register_realtime_market_query(
+  market_id="aapl-us-vy,msft-us-vy"
+)
+→ registration_id: 4c6e8a0b2d4f6a8c0e2b4d6f8a0c2e4b
+```
+
+Articles streamed for a market query have the same fields as a
+`get_market_news` result: `ticker` and `market_id`, and no `category` or
+`ai.region`. `list_realtime_queries` shows each registration's `stream_type`
+(`news` or `market`).
 
 Streamed articles come **without their full text** by default. Pass
 `content=true` to `stream_news` to include it.
@@ -234,15 +257,16 @@ Every reply states why it stopped, so the model can act on it:
 
 Call it again to keep listening — the registration stays alive between calls.
 Only articles published **while a call is listening** are delivered; use
-`get_news` for past news. An empty result is normal for a narrow query and does
-**not** mean anything failed.
+`get_news` (or `get_market_news`) for past news. An empty result is normal for
+a narrow query and does **not** mean anything failed.
 
 Bounds: `max_articles` is clamped to 1–50, `wait_seconds` to 1–`NEWSDATA_WS_MAX_WAIT`
 (120 by default).
 
-A refused connection (bad key, unknown `registration_id`, no credits left, more
-than 5 devices on one `registration_id`) returns an `Error` with the service's
-message and is not retried.
+A refused connection (bad key, unknown `registration_id`, missing market access
+for a market query, no credits left, more than 5 devices on one
+`registration_id`) returns an `Error` with the service's message and is not
+retried.
 
 > **Cost.** Each delivered article consumes **1 API credit per connected
 > device**. Articles arrive in batches and every article of a batch is charged,

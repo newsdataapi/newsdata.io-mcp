@@ -784,3 +784,43 @@ def test_format_stream_can_leave_the_full_text_out():
     assert "Long text." not in out
     assert "ai.summary: Short." in out
     assert "get_news with id=<its id>" in out
+
+
+def test_format_stream_renders_a_market_article_like_get_market_news():
+    """An article of a market query has the `get_market_news` layout:
+    `ticker` and `market_id`, no `category` and no `ai.region`."""
+    article = {
+        "id": "m1",
+        "title": "Apple beats estimates",
+        "url": "https://example.com/m1",
+        "published_at": "2026-12-19T14:00:00Z",
+        "language": "english",
+        "country": ["united states of america"],
+        "ticker": ["AAPL", "MSFT"],
+        "market_id": ["aapl-us-vy", "msft-us-vy"],
+        "source": {"name": "Example Markets"},
+        "ai": {"summary": "Short.", "sentiment": {"label": "positive"}, "tag": ["earnings"], "organization": ["apple"]},
+    }
+    lines = format_stream([article], REGISTRATION, "max_articles", 1.0).splitlines()
+    assert lines[lines.index("Article 1:") + 1:] == [
+        "title: Apple beats estimates",
+        "url: https://example.com/m1",
+        "source.name: Example Markets",
+        "published_at: 2026-12-19T14:00:00Z",
+        "ai.summary: Short.",
+        "language: english",
+        "country: united states of america",
+        "ticker: AAPL, MSFT",
+        "market_id: aapl-us-vy, msft-us-vy",
+        "ai.sentiment: positive",
+        "ai.tag: earnings",
+        "ai.organization: apple",
+        "id: m1",
+    ]
+
+
+def test_format_stream_full_text_hint_names_get_market_news_for_market_articles():
+    article = {"id": "m1", "title": "Hello", "ticker": ["AAPL"], "market_id": ["aapl-us-vy"], "content": "Long text."}
+    out = format_stream([article], REGISTRATION, "timeout", 1.0, full_text=False)
+    assert "get_news with id=<its id>" in out
+    assert "get_market_news for an article of a market query" in out

@@ -85,11 +85,17 @@ EXPECTED_PARAMETERS = {
 
 # The real-time (WebSocket) tools. They are not part of the per-endpoint table
 # above: `list_realtime_queries`, `delete_realtime_query` and `stream_news` have
-# no filters, and `register_realtime_query` sets `news_type` itself.
-REALTIME_TOOLS = {"register_realtime_query", "list_realtime_queries", "delete_realtime_query", "stream_news"}
+# no filters, and the two register tools have the filter sets below.
+REALTIME_TOOLS = {
+    "register_realtime_query",
+    "register_realtime_market_query",
+    "list_realtime_queries",
+    "delete_realtime_query",
+    "stream_news",
+}
 
-# The filters of the API's `websocket/register` endpoint (`FILTERS_MAPPING` in
-# its `env_file.py`), minus `apikey` and `news_type`.
+# The filters of the API's `websocket/register/news` endpoint (`FILTERS_MAPPING`
+# `websocket_news_v2` in its `env_file.py`), minus `apikey`.
 REGISTER_PARAMETERS = {
     "q",
     "q_in_title",
@@ -117,6 +123,12 @@ REGISTER_PARAMETERS = {
     "datatype",
     "exclude_field",
 }
+
+# The filters of the API's `websocket/register/market` endpoint
+# (`FILTERS_MAPPING` `websocket_market_v2` in its `env_file.py`), minus
+# `apikey`: the news filters without `category`, `exclude_category` and
+# `region`, plus `market_id`.
+REGISTER_MARKET_PARAMETERS = (REGISTER_PARAMETERS - {"category", "exclude_category", "region"}) | {"market_id"}
 
 # JSON Schema keywords the tool schemas are allowed to use. Anything else
 # (`pattern`, `$ref`, `$defs`, `examples`, `format`, ...) is unevenly
@@ -349,6 +361,28 @@ async def test_realtime_register_keeps_its_parameter_names():
         assert isinstance(schema.get("description"), str), f"register_realtime_query.{name} has no description"
 
 
+async def test_realtime_market_register_has_the_market_parameter_names():
+    tool = (await _tools_by_name())["register_realtime_market_query"]
+    assert set(tool.inputSchema["properties"]) == REGISTER_MARKET_PARAMETERS
+    assert len(REGISTER_MARKET_PARAMETERS) == 23
+    assert tool.inputSchema.get("required", []) == []
+    for name, schema in tool.inputSchema["properties"].items():
+        assert isinstance(schema.get("description"), str), f"register_realtime_market_query.{name} has no description"
+
+
+async def test_register_descriptions_point_to_each_other_and_offer_no_news_type():
+    by_name = await _tools_by_name()
+    news = by_name["register_realtime_query"].description
+    market = by_name["register_realtime_market_query"].description
+    assert "`register_realtime_market_query`" in news
+    assert "`register_realtime_query`" in market
+    assert "`market_id`" in market
+    assert "no `category`, no `exclude_category` and no `region`" in market
+    assert "market access" in market
+    assert "news_type" not in news
+    assert "news_type" not in market
+
+
 async def test_realtime_tools_that_need_an_id_require_it():
     by_name = await _tools_by_name()
     assert set(by_name["list_realtime_queries"].inputSchema.get("properties", {})) == set()
@@ -401,12 +435,13 @@ async def test_no_tool_has_an_output_schema():
         assert tool.outputSchema is None, f"{tool.name} would send its text twice"
 
 
-async def test_only_the_two_realtime_write_tools_are_not_read_only():
+async def test_only_the_three_realtime_write_tools_are_not_read_only():
     by_name = await _tools_by_name()
     not_read_only = {name for name, tool in by_name.items() if not tool.annotations.readOnlyHint}
-    assert not_read_only == {"register_realtime_query", "delete_realtime_query"}
+    assert not_read_only == {"register_realtime_query", "register_realtime_market_query", "delete_realtime_query"}
     assert by_name["delete_realtime_query"].annotations.destructiveHint is True
     assert by_name["register_realtime_query"].annotations.destructiveHint is False
+    assert by_name["register_realtime_market_query"].annotations.destructiveHint is False
 
 
 @respx.mock(assert_all_called=False)
@@ -421,4 +456,33 @@ async def test_realtime_tools_refuse_unknown_parameters_too():
         "Error: Unknown parameter 'limit' for stream_news. "
         "Valid parameters: registration_id, max_articles, wait_seconds, content."
     )
+    assert len(respx.calls) == 0
+
+
+@pytest.mark.parametrize(
+    "argument", [{"category": "business"}, {"exclude_category": "sports"}, {"region": "london"}, {"news_type": "news"}]
+)
+@respx.mock(assert_all_called=False)
+async def test_market_register_refuses_the_news_only_parameters_and_news_type(argument):
+    """The market feed has no `category`, `exclude_category` or `region`, and
+    `news_type` is not an API parameter (the endpoint selects the feed): each
+    is refused before any request."""
+    result = await mcp.call_tool("register_realtime_market_query", {"market_id": "aapl-us-vy", **argument})
+    assert isinstance(result, list)
+    text = result[0].text
+    name = next(iter(argument))
+    assert text.startswith(f"Error: Unknown parameter '{name}' for register_realtime_market_query. ")
+    assert _valid_names(text) == REGISTER_MARKET_PARAMETERS
+    assert len(respx.calls) == 0
+
+
+@pytest.mark.parametrize("argument", [{"market_id": "aapl-us-vy"}, {"news_type": "market"}])
+@respx.mock(assert_all_called=False)
+async def test_news_register_refuses_market_id_and_news_type(argument):
+    result = await mcp.call_tool("register_realtime_query", {"q": "bitcoin", **argument})
+    assert isinstance(result, list)
+    text = result[0].text
+    name = next(iter(argument))
+    assert text.startswith(f"Error: Unknown parameter '{name}' for register_realtime_query. ")
+    assert _valid_names(text) == REGISTER_PARAMETERS
     assert len(respx.calls) == 0
