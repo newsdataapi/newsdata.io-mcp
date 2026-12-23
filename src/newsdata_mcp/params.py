@@ -412,8 +412,9 @@ INTERVAL = Annotated[
 ]
 
 # ---------- Real-time tools only ----------
-# `register_realtime_query` takes the API's filter names, so it reuses the
-# aliases above; the ones below exist only for the real-time tools.
+# `register_realtime_query` and `register_realtime_market_query` take the
+# API's filter names, so they reuse the aliases above; the ones below exist
+# only for the real-time tools.
 
 REGISTRATION_ID = Annotated[
     str,
@@ -422,7 +423,8 @@ REGISTRATION_ID = Annotated[
         max_length=32,
         description=(
             "The 32-character `registration_id` of a real-time query, as "
-            "returned by `register_realtime_query` or listed by "
+            "returned by `register_realtime_query` or "
+            "`register_realtime_market_query`, or listed by "
             "`list_realtime_queries`. Do not invent one — look it up."
         ),
     ),

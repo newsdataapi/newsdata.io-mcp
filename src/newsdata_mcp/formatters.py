@@ -380,23 +380,26 @@ def format_sources(data: dict[str, Any]) -> str:
 
 # ---------------------------------------------------------------------------
 # Real-time tools. A streamed article has the same grouped layout as the
-# articles of the news tools, so it is rendered by `_format_article_item`.
+# articles of the news tools (those of `get_market_news` for a market query),
+# so it is rendered by `_format_article_item`.
 # ---------------------------------------------------------------------------
 
 
 # Header line of a `stream_news` answer whose full text was left out. A
 # streamed article is delivered once, so asking again with `content=true`
 # only helps for articles still to come; one that was already delivered is
-# read through `get_news` by its `id`.
+# read through `get_news` (`get_market_news` for a market query) by its `id`.
 _STREAM_FULL_TEXT_HINT = (
     "full_text: left out of this result. Pass content=true to include it in later calls. These articles "
-    "are not sent again: to read one in full, call get_news with id=<its id>."
+    "are not sent again: to read one in full, call get_news with id=<its id> (get_market_news for an "
+    "article of a market query)."
 )
 
 
 def format_registration(data: dict[str, Any]) -> str:
-    """Render a `websocket/register` response: the new query's
-    ``registration_id`` plus whatever else the server echoes back.
+    """Render a `websocket/register/news` or `websocket/register/market`
+    response: the new query's ``registration_id`` plus whatever else the
+    server echoes back.
     """
     if data.get("status") != "success":
         return _format_error(data)

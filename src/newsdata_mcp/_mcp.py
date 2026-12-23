@@ -83,6 +83,7 @@ Tools that return numbers only (50 credits per call; use only when counts or tre
 
 Tools for real-time news (news as it is published, not past news):
 - `register_realtime_query` → set up a standing query once; it returns a `registration_id`.
+- `register_realtime_market_query` → the same for stock-market news (needs market access on the plan).
 - `stream_news` → collect the articles a registered query matches, for a limited time.
 - `list_realtime_queries`, `delete_realtime_query` → see and remove registered queries.
 

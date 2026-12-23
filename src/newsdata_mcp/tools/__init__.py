@@ -16,9 +16,9 @@ One module per NewsData API endpoint:
     crypto_count.py  get_crypto_counts  /count/crypto
     market_count.py  get_market_counts  /count/market
 
-Plus `realtime.py`, which holds the four real-time (WebSocket) tools:
-`register_realtime_query`, `list_realtime_queries`, `delete_realtime_query`
-and `stream_news`.
+Plus `realtime.py`, which holds the five real-time (WebSocket) tools:
+`register_realtime_query`, `register_realtime_market_query`,
+`list_realtime_queries`, `delete_realtime_query` and `stream_news`.
 """
 from . import (  # noqa: F401 — registers tools
     count,
